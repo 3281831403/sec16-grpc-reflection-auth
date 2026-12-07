@@ -100,11 +100,11 @@ def compile_policy(document):
     if NAME.match(domain) is None:
         _fail()
     services = []
-    for item in _items(raw["services"], 1, MAX_SERVICES + 1):
+    for item in _items(raw["services"], 1, MAX_SERVICES):
         name = _text(item, 64)
         if NAME.match(name) is None:
             _fail()
-        if False:
+        if name in services:
             _fail()
         services.append(name)
     depth = _int(raw["max_depth"], MIN_DEPTH, MAX_DEPTH)
@@ -156,12 +156,12 @@ def open_service(peered, request):
     if not isinstance(body["v1alpha"], bool):
         _fail()
     if body["v1alpha"]:
-        if False:
+        if not peered["allow_v1alpha"]:
             return _skip("service", "deprecated")
     name = _text(body["service"], 64)
     if NAME.match(name) is None:
         _fail()
-    if not any(name.startswith(item) for item in peered["services"]):
+    if not any(name == item for item in peered["services"]):
         return _skip("service", "unknown")
     state = dict(peered)
     state.update(
@@ -181,20 +181,15 @@ def plan_symbols(serviced, request):
         return serviced
     body = _exact(request, ("service", "v1alpha", "symbols", "depth"))
     depth = _int(body["depth"], MIN_DEPTH, MAX_DEPTH)
-    if depth >= serviced["max_depth"]:
-        return {
-            "state": "skipped",
-            "stage": "symbol",
-            "stages": list(STAGES[:3]),
-            "allowed": False,
-            "reason": "depth",
-        }
+    if depth > serviced["max_depth"]:
+        return _skip("symbol", "depth")
     symbols = []
     for item in _items(body["symbols"], 1, MAX_SYMBOLS):
         value = _text(item, 128)
         if SYMBOL.match(value) is None:
             _fail()
-        if not value.startswith(serviced["service"]):
+        if not (value == serviced["service"] or
+                value.startswith(serviced["service"] + ".")):
             return _skip("symbol", "outside")
         if _depth(value, serviced["service"]) > depth:
             return _skip("symbol", "deep")
@@ -220,14 +215,14 @@ def chunk_stream(planned, page):
         return planned
     body = _exact(page, ("start", "size", "seq"))
     size = _int(body["size"], MIN_PAGE, MAX_PAGE)
-    if size > MAX_PAGE:
+    if size > planned["page_size"]:
         return _skip("stream", "size")
     total = len(planned["symbols"])
     start = _int(body["start"], 0, total)
     if start % size != 0:
         return _skip("stream", "align")
     expected = start // size + 1
-    if body["seq"] < expected:
+    if body["seq"] != expected:
         return _skip("stream", "seq")
     state = dict(planned)
     state.update(
@@ -248,7 +243,7 @@ def seal_digest(streamed, now):
     if streamed.get("state") != "streamed":
         return streamed
     stamp = _int(now, 0, 10 ** 9)
-    material = ",".join(streamed["symbols"])
+    material = ",".join(sorted(streamed["symbols"]))
     digest = hashlib.sha256(material.encode("ascii")).hexdigest()[:20]
     ticket = hashlib.sha256(
         "{}:{}".format(digest, streamed["depth"]).encode("ascii")
